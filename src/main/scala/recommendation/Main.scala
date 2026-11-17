@@ -4,25 +4,62 @@ package recommendation
 import org.apache.spark.sql.SparkSession
 
 object Main {
+
   def main(args: Array[String]): Unit = {
+
+    require(
+      args.length >= 1,
+      "Usage: Main <ratings.dat path>"
+    )
 
     val spark = SparkSession.builder()
       .appName("CS651 Movie Recommendation")
       .getOrCreate()
 
-    import spark.implicits._
+    try {
+      val ratings = DataLoader.loadRatings(spark, args(0))
 
-    val ratings = Seq(
-      (1, 101, 5.0),
-      (1, 102, 4.0),
-      (2, 101, 4.0),
-      (2, 103, 5.0)
-    ).toDF("userId", "movieId", "rating")
+      println(s"Total ratings: ${ratings.count()}")
 
-    ratings.show()
+      val (train, test) =
+        DataSplitter.splitRatings(ratings)
 
-    println("Spark test successful!")
+      val totalCount = ratings.count()
+      val trainCount = train.count()
+      val testCount = test.count()
 
-    spark.stop()
+      require(
+        trainCount + testCount == totalCount,
+        "Train/Test counts do not match total ratings"
+      )
+
+      val overlap = train
+        .select("userId", "movieId", "rating", "timestamp")
+        .intersect(
+          test.select("userId", "movieId", "rating", "timestamp")
+        )
+        .count()
+
+      require(overlap == 0, "Train/Test overlap detected")
+
+      val missingUsers = test.select("userId").distinct()
+        .except(train.select("userId").distinct())
+        .count()
+
+      require(missingUsers == 0, "Test contains unseen users")
+
+      train.write.mode("overwrite").parquet("data/splits/train")
+      test.write.mode("overwrite").parquet("data/splits/test")
+      
+      println("All split validation checks passed!")
+
+      println(s"Train ratings: ${trainCount}")
+      println(s"Test ratings: ${testCount}")
+
+      train.show(5)
+      test.show(5)
+    } finally {
+      spark.stop()
+    }
   }
 }

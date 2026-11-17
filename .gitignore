@@ -218,3 +218,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ==============================
+# CS651 Movie Recommendation
+# Scala / Maven / Spark
+# ==============================
+
+# Maven build output
+target/
+
+# MovieLens datasets and generated splits
+data/
+
+# Experiment outputs
+results/
+
+# IDE configuration
+.vscode/
+.idea/
+
+# Scala / Java compiled files
+*.class
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
