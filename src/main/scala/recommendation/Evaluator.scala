@@ -16,24 +16,16 @@ object Evaluator {
     require(k > 0, "k must be positive")
 
     // Relevant movies in the test set
-    val relevant = test
-      .filter(col("rating") >= relevantThreshold)
-      .select("userId", "movieId")
-      .distinct()
+    val relevant = test.filter(col("rating") >= relevantThreshold).select("userId", "movieId").distinct()
 
     // Number of relevant movies per user
-    val relevantCounts = relevant
-      .groupBy("userId")
-      .agg(count("*").as("numRelevant"))
+    val relevantCounts = relevant.groupBy("userId").agg(count("*").as("numRelevant"))
 
     // Keep only top-K recommendations
-    val topK = recommendations
-      .filter(col("rank") <= k)
-      .select("userId", "movieId", "rank")
+    val topK = recommendations.filter(col("rank") <= k).select("userId", "movieId", "rank")
 
     // Mark whether each recommendation is relevant
-    val matched = topK
-      .join(
+    val matched = topK.join(
         relevant.withColumn("isRelevant", lit(1)),
         Seq("userId", "movieId"),
         "left"
@@ -90,5 +82,10 @@ object Evaluator {
       avg("ndcg").as("NDCG@K"),
       count("*").as("EvaluatedUsers")
     )
+  }
+
+  def main(args: Array[String]): Unit = {
+    // This main method is for testing purposes. In practice, you would call the evaluate method from your recommendation pipeline.
+    println("Evaluator module loaded. Use the evaluate method to compute metrics.")
   }
 }

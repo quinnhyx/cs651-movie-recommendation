@@ -10,13 +10,18 @@ object PopularityBaseline {
 
   def recommend(
       train: DataFrame,
-      k: Int = 10
+      k: Int = 10,
+      method: String = "count"
   ): DataFrame = {
 
     require(k > 0, "k must be positive")
 
     // Count how many ratings each movie receives
-    val popularity = train.groupBy("movieId").agg(count("*").as("score"))
+    val popularity = method match {
+      case "count" => train.groupBy("movieId").agg(count("*").as("score"))
+      case "positive_count" => train.groupBy("movieId").agg(sum(when(col("rating") >= 4.0, 1).otherwise(0)).as("score"))
+      case _ => throw new IllegalArgumentException("Invalid method")
+    }
 
     // All users appearing in the training data
     val users = train.select("userId").distinct()
@@ -40,19 +45,26 @@ object PopularityBaseline {
 
     val train = spark.read.parquet("data/splits/train")
     val test = spark.read.parquet("data/splits/test")
+    val methods = Seq("count", "positive_count")
 
-    val recommendations = PopularityBaseline.recommend(train, 10)
+    methods.foreach { method =>
 
-    recommendations.orderBy("userId", "rank").show(20, false)
+      println(s"Scoring method: $method")
 
-    val metrics = Evaluator.evaluate(
-      recommendations,
-      test,
-      k = 10,
-      relevantThreshold = 4.0
-    )
+      val recommendations =
+        PopularityBaseline.recommend(train, 10, method)
 
-    metrics.show(false)
+      recommendations.orderBy("userId", "rank").show(20, false)
+
+      val metrics = Evaluator.evaluate(
+        recommendations,
+        test,
+        k = 10,
+        relevantThreshold = 4.0
+      )
+
+      metrics.show(false)
+    }
 
     spark.stop()
   }
