@@ -1,0 +1,23 @@
+Mode: validation; Method: optimized; Fallback: false
+Training Data: data/splits/tuning_train; Evaluation Data: data/splits/validation
+Shared undirected positive pairs: 13623268
+similarityTimeSeconds: 67.651
+Selected neighbor pairs: 9012636
+neighborSelectionTimeSeconds: 30.188
+Candidate pairs: 17041274
+candidateGenerationTimeSeconds: 64.944
+CF recommendations: 60360
+rankingTimeSeconds: 11.128
+recommendationTimeSeconds: 174.116
++-------------------+-------------------+-------------------+------------------+------------------+----------------------+--------------+
+|Precision@K        |Recall@K           |NDCG@K             |UserCoverage      |FullKCoverage     |AvgRecommendationCount|EvaluatedUsers|
++-------------------+-------------------+-------------------+------------------+------------------+----------------------+--------------+
+|0.17805162364696075|0.17148281171675697|0.22947210521724845|0.9996669442131557|0.9996669442131557|9.996669442131557     |6005          |
++-------------------+-------------------+-------------------+------------------+------------------+----------------------+--------------+
+
++-----------------------+
+|UniqueRecommendedMovies|
++-----------------------+
+|823                    |
++-----------------------+
+

@@ -1,0 +1,6 @@
+method,split,Precision@K,Recall@K,NDCG@K,EvaluatedUsers,source,UserCoverage,FullKCoverage,AvgRecommendationCount,similarityTimeSeconds,neighborSelectionTimeSeconds,candidateGenerationTimeSeconds,rankingTimeSeconds,recommendationTimeSeconds
+Popularity Count,test,0.15133787601795337,0.08743453631409838,0.17701164219220053,6017,previous experiment record,,,,,,,,
+Positive Popularity,test,0.15471165032408613,0.09158378060000166,0.18062731666077622,6017,previous experiment record,,,,,,,,
+Initial User-based CF,test,0.02010968921389397,0.007308748512862735,0.021708130184147884,6017,previous experiment record,,,,,,,,
+Final User-based CF,validation,0.1780516236469608,0.17148281171675706,0.2294721052172484,6005.0,results/scalability/scalability_8.log,0.9996669442131557,0.9996669442131557,9.996669442131557,36.93,10.551,26.542,5.217,79.405
+Final User-based CF,test,0.2852418148579025,0.20312968361408895,0.35458104675761315,6017.0,results/final/final_test_v16.log,1.0,1.0,10.0,47.513,11.438,34.923,5.197,99.292

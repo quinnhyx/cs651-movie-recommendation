@@ -42,9 +42,27 @@ object PopularityBaseline {
   def main(args: Array[String]): Unit = {
 
     val spark = SparkSession.builder().appName("Popularity Baseline").getOrCreate()
+    val mode = args.headOption.getOrElse("validation")
 
-    val train = spark.read.parquet("data/splits/train")
-    val test = spark.read.parquet("data/splits/test")
+    require(
+      mode == "validation" || mode == "test",
+      "Mode must be validation or test"
+    )
+
+    val (trainPath, evaluationPath) = mode match {
+      case "validation" =>
+        ("data/splits/tuning_train", "data/splits/validation")
+
+      case "test" =>
+        ("data/splits/train", "data/splits/test")
+    }
+
+    println(s"Evaluation Mode: $mode")
+    println(s"Training Data: $trainPath")
+    println(s"Evaluation Data: $evaluationPath")
+
+    val train = spark.read.parquet(trainPath)
+    val test = spark.read.parquet(evaluationPath)
     val methods = Seq("count", "positive_count")
 
     methods.foreach { method =>

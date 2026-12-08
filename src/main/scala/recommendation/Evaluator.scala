@@ -1,8 +1,8 @@
-
 package recommendation
 
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.functions._
+import org.apache.spark.sql.SparkSession
 
 object Evaluator {
 
@@ -15,17 +15,25 @@ object Evaluator {
 
     require(k > 0, "k must be positive")
 
-    // Relevant movies in the test set
-    val relevant = test.filter(col("rating") >= relevantThreshold).select("userId", "movieId").distinct()
+    // 1. Identify relevant test movies
+    val relevant = test
+      .filter(col("rating") >= relevantThreshold)
+      .select("userId", "movieId")
+      .distinct()
 
-    // Number of relevant movies per user
-    val relevantCounts = relevant.groupBy("userId").agg(count("*").as("numRelevant"))
+    // 2. Define eligible evaluation users
+    val relevantCounts = relevant
+      .groupBy("userId")
+      .agg(count("*").as("numRelevant"))
 
-    // Keep only top-K recommendations
-    val topK = recommendations.filter(col("rank") <= k).select("userId", "movieId", "rank")
+    // 3. Select Top-K recommendations
+    val topK = recommendations
+      .filter(col("rank") <= k)
+      .select("userId", "movieId", "rank")
 
-    // Mark whether each recommendation is relevant
-    val matched = topK.join(
+    // 4. Identify hits
+    val matched = topK
+      .join(
         relevant.withColumn("isRelevant", lit(1)),
         Seq("userId", "movieId"),
         "left"
@@ -35,8 +43,8 @@ object Evaluator {
         coalesce(col("isRelevant"), lit(0))
       )
 
-    // Compute per-user Precision and DCG
-    val perUser = matched
+    // 5. Aggregate recommendation results
+    val userHits = matched
       .withColumn(
         "dcgContribution",
         col("hit") /
@@ -45,21 +53,29 @@ object Evaluator {
       .groupBy("userId")
       .agg(
         sum("hit").as("hits"),
-        sum("dcgContribution").as("dcg")
+        sum("dcgContribution").as("dcg"),
+        count("*").as("numRecommended")
       )
-      .join(relevantCounts, Seq("userId"), "inner")
-      .withColumn("precision", col("hits") / lit(k))
-      .withColumn("recall", col("hits") / col("numRelevant"))
 
-    // Ideal DCG for binary relevance
-    val ideal = perUser
+    // 6. Include users with no recommendations
+    val perUser = relevantCounts
+      .join(userHits, Seq("userId"), "left")
+      .na.fill(0, Seq("hits", "dcg", "numRecommended"))
+      .withColumn(
+        "precision",
+        col("hits") / lit(k)
+      )
+      .withColumn(
+        "recall",
+        col("hits") / col("numRelevant")
+      )
+
+    // 7. Calculate ideal DCG
+    val idcg = relevantCounts
       .withColumn(
         "idealHits",
         least(col("numRelevant"), lit(k))
       )
-
-    // Compute IDCG using rank positions 1..K
-    val idcg = ideal
       .withColumn(
         "idealRank",
         explode(sequence(lit(1), col("idealHits").cast("int")))
@@ -72,20 +88,104 @@ object Evaluator {
       .groupBy("userId")
       .agg(sum("idealContribution").as("idcg"))
 
+    // 8. Calculate NDCG
     val metrics = perUser
-      .join(idcg, Seq("userId"))
-      .withColumn("ndcg", col("dcg") / col("idcg"))
+      .join(idcg, Seq("userId"), "inner")
+      .withColumn(
+        "ndcg",
+        col("dcg") / col("idcg")
+      )
 
+    // 9. Aggregate evaluation metrics
     metrics.agg(
       avg("precision").as("Precision@K"),
       avg("recall").as("Recall@K"),
       avg("ndcg").as("NDCG@K"),
+      avg(
+        when(col("numRecommended") > 0, 1.0)
+          .otherwise(0.0)
+      ).as("UserCoverage"),
+      avg(
+        when(col("numRecommended") === k, 1.0)
+          .otherwise(0.0)
+      ).as("FullKCoverage"),
+      avg("numRecommended").as("AvgRecommendationCount"),
       count("*").as("EvaluatedUsers")
     )
   }
-
   def main(args: Array[String]): Unit = {
-    // This main method is for testing purposes. In practice, you would call the evaluate method from your recommendation pipeline.
-    println("Evaluator module loaded. Use the evaluate method to compute metrics.")
+
+    val spark = SparkSession.builder()
+      .appName("Evaluator Test")
+      .getOrCreate()
+
+    import spark.implicits._
+
+    val test = Seq(
+      (1, 101, 5.0),
+      (1, 102, 4.0),
+      (1, 103, 2.0),
+      (2, 201, 5.0),
+      (2, 202, 4.0),
+      (3, 301, 5.0),
+      (4, 401, 2.0)
+    ).toDF("userId", "movieId", "rating")
+
+    val recommendations = Seq(
+      (1, 101, 1),
+      (1, 103, 2),
+      (1, 102, 3),
+      (2, 999, 1),
+      (2, 201, 2),
+      (4, 401, 1)
+    ).toDF("userId", "movieId", "rank")
+
+    val metrics = evaluate(
+      recommendations,
+      test,
+      k = 3,
+      relevantThreshold = 4.0
+    )
+
+    metrics.show(false)
+
+    val result = metrics.first()
+    val tolerance = 1e-6
+
+    val discount = 1.0 / (math.log(3.0) / math.log(2.0))
+
+    val expectedNDCG =
+      (1.5 / (1.0 + discount) +
+        discount / (1.0 + discount)) / 3.0
+
+    val expected = Seq(
+      ("Precision@K", 1.0 / 3.0),
+      ("Recall@K", 0.5),
+      ("NDCG@K", expectedNDCG),
+      ("UserCoverage", 2.0 / 3.0),
+      ("FullKCoverage", 1.0 / 3.0),
+      ("AvgRecommendationCount", 5.0 / 3.0)
+    )
+
+    expected.foreach { case (name, value) =>
+      val actual = result.getAs[Double](name)
+
+      assert(
+        math.abs(actual - value) < tolerance,
+        s"$name failed: expected $value, got $actual"
+      )
+
+      println(s"$name: PASSED")
+    }
+
+    assert(
+      result.getAs[Long]("EvaluatedUsers") == 3L,
+      "EvaluatedUsers failed"
+    )
+
+    println("EvaluatedUsers: PASSED")
+    println("All evaluator tests passed!")
+
+    spark.stop()
   }
 }
