@@ -65,7 +65,8 @@ object ItemBasedCF {
   }
 
   // Generate candidate movies for each user based on their liked movies and similar items
-  def generateCandidates(train: DataFrame, similarItems: DataFrame): DataFrame = {
+  def generateCandidates(train: DataFrame, similarItems: DataFrame, beta: Double = 0.0): DataFrame = {
+    require(beta >= 0.0 && !beta.isInfinity && !beta.isNaN, "beta must be a finite non-negative number")
     // Extract positive feedback
     val userLikedMovies = train.filter(col("rating") >= 4.0).select("userId", "movieId").distinct()
 
@@ -77,8 +78,22 @@ object ItemBasedCF {
     // Aggregate similarity scores
     val scored = candidates.groupBy("userId", "movieId").agg(sum("similarity").as("score"))
 
+    // Count positive ratings for each movie
+    val moviePopularity = train
+      .filter(col("rating") >= 4.0)
+      .groupBy("movieId")
+      .agg(countDistinct("userId").as("popularity"))
+
+    // Apply popularity penalty to candidate scores
+    val adjusted = scored
+      .join(moviePopularity, Seq("movieId"))
+      .withColumn(
+      "score",
+      col("score") / pow(col("popularity"), lit(beta)))
+      .drop("popularity")
+
     // Exclude previously rated movies
-    val unseen = scored.join(
+    val unseen = adjusted.join(
       train.select("userId", "movieId"), Seq("userId", "movieId"),"left_anti")
     unseen
   }
@@ -120,7 +135,11 @@ object ItemBasedCF {
       val evaluation = spark.read.parquet(evalPath)
 
       val n = if (args.length >= 2) args(1).toInt else 20
-      val minCommon = if (args.length >= 3) args(2).toInt else 1
+      val minCommon = if (args.length >= 3) args(2).toInt else 5
+      val beta = if (args.length >= 4) args(3).toDouble else 0.0
+      require(beta >= 0.0 && !beta.isInfinity && !beta.isNaN, "beta must be a finite non-negative number")
+
+      println(s"Popularity penalty beta: $beta")
       require(n > 0, "Number of similar items must be positive")
       require(minCommon >= 1, "minCommon must be at least 1")
       println(s"Top-N similar items: $n")
@@ -139,7 +158,7 @@ object ItemBasedCF {
 
       val candidateStart = System.nanoTime()
 
-      val candidates = generateCandidates(train, similarItems).cache()
+      val candidates = generateCandidates(train, similarItems, beta).cache()
       println(s"Candidate pairs: ${candidates.count()}")
       println(f"candidateGenerationTimeSeconds: ${(System.nanoTime() - candidateStart) / 1e9}%.3f")
 
