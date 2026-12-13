@@ -7,7 +7,8 @@ import org.apache.spark.sql.expressions.Window
 object ItemBasedCF {
 
   // Compute item-item similarity using cosine similarity
-  def computeItemSimilarity(train: DataFrame): DataFrame = {
+  def computeItemSimilarity(train: DataFrame, minCommon: Int = 1): DataFrame = {
+    require(minCommon >= 1, "minCommon must be at least 1")
     // Extract positive feedback（ratings >= 4.0）
     val positive = train.filter(col("rating") >= 4.0).select("userId", "movieId").distinct()
 
@@ -18,6 +19,7 @@ object ItemBasedCF {
 
     // Count cooccurences for each movie pair
     val common = pairs.groupBy("movieA", "movieB").agg(count("*").as("numCommon"))
+      .filter(col("numCommon") >= minCommon)
 
     // Count total likes for each movie
     val movieCounts = positive.groupBy("movieId").agg(count("*").as("numLikes"))
@@ -116,18 +118,21 @@ object ItemBasedCF {
     
       val train = spark.read.parquet(trainPath)
       val evaluation = spark.read.parquet(evalPath)
+
+      val n = if (args.length >= 2) args(1).toInt else 20
+      val minCommon = if (args.length >= 3) args(2).toInt else 1
+      require(n > 0, "Number of similar items must be positive")
+      require(minCommon >= 1, "minCommon must be at least 1")
+      println(s"Top-N similar items: $n")
+      println(s"Minimum common users: $minCommon")
+
       val start = System.nanoTime()
 
-      val similarities = computeItemSimilarity(train).cache()
+      val similarities = computeItemSimilarity(train, minCommon).cache()
       println(s"Similarity pairs: ${similarities.count()}")
       println(f"similarityTimeSeconds: ${(System.nanoTime() - start) / 1e9}%.3f")
 
-      val neighborStart = System.nanoTime()
-
-      val n = if (args.length >= 2) args(1).toInt else 50
-      require(n > 0, "Number of similar items must be positive")
-      println(s"Top-N similar items: $n")
-      
+      val neighborStart = System.nanoTime()      
       val similarItems = selectSimilarItems(similarities, n).cache()
       println(s"Selected item neighbors: ${similarItems.count()}")
       println(f"neighborSelectionTimeSeconds: ${(System.nanoTime() - neighborStart) / 1e9}%.3f")
