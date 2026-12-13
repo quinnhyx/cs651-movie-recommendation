@@ -1,0 +1,2 @@
+version,split,similarity,neighbors,precision,recall,ndcg,userCoverage,fullKCoverage,avgRecommendationCount,evaluatedUsers,similarityTimeSeconds,neighborSelectionTimeSeconds,candidateGenerationTimeSeconds,rankingTimeSeconds,recommendationTimeSeconds
+v1,validation,binary_cosine,50,0.14779350541215658,0.12894968254765088,0.18627907574147617,0.9996669442131557,0.9996669442131557,9.996669442131557,6005,21.397,6.388,10.181,2.941,40.908
