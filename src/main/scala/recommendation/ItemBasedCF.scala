@@ -65,8 +65,9 @@ object ItemBasedCF {
   }
 
   // Generate candidate movies for each user based on their liked movies and similar items
-  def generateCandidates(train: DataFrame, similarItems: DataFrame, beta: Double = 0.0): DataFrame = {
+  def generateCandidates(train: DataFrame, similarItems: DataFrame, beta: Double = 0.0, alpha: Double = 1.0): DataFrame = {
     require(beta >= 0.0 && !beta.isInfinity && !beta.isNaN, "beta must be a finite non-negative number")
+    require(alpha > 0.0 && !alpha.isInfinity && !alpha.isNaN, "alpha must be a finite positive number")
     // Extract positive feedback
     val userLikedMovies = train.filter(col("rating") >= 4.0).select("userId", "movieId").distinct()
 
@@ -76,7 +77,7 @@ object ItemBasedCF {
       .select(col("userId"), col("similarMovieId").as("movieId"), col("similarity"))
 
     // Aggregate similarity scores
-    val scored = candidates.groupBy("userId", "movieId").agg(sum("similarity").as("score"))
+    val scored = candidates.groupBy("userId", "movieId").agg(sum(pow(col("similarity"), lit(alpha))).as("score"))
 
     // Count positive ratings for each movie
     val moviePopularity = train
@@ -137,6 +138,11 @@ object ItemBasedCF {
       val n = if (args.length >= 2) args(1).toInt else 20
       val minCommon = if (args.length >= 3) args(2).toInt else 5
       val beta = if (args.length >= 4) args(3).toDouble else 0.0
+      val alpha = if (args.length >= 5) args(4).toDouble else 1.0
+
+      require(alpha > 0.0 && !alpha.isInfinity && !alpha.isNaN, "alpha must be a finite positive number")
+
+      println(s"Similarity weighting alpha: $alpha")
       require(beta >= 0.0 && !beta.isInfinity && !beta.isNaN, "beta must be a finite non-negative number")
 
       println(s"Popularity penalty beta: $beta")
@@ -158,7 +164,7 @@ object ItemBasedCF {
 
       val candidateStart = System.nanoTime()
 
-      val candidates = generateCandidates(train, similarItems, beta).cache()
+      val candidates = generateCandidates(train, similarItems, beta, alpha).cache()
       println(s"Candidate pairs: ${candidates.count()}")
       println(f"candidateGenerationTimeSeconds: ${(System.nanoTime() - candidateStart) / 1e9}%.3f")
 
