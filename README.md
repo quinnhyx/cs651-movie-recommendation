@@ -8,7 +8,7 @@ using Apache Spark and Scala on the MovieLens 1M dataset.
 
 The main objectives are to:
 
-- Implement scalable collaborative filtering algorithms.
+- Implement collaborative filtering algorithms using Spark.
 - Compare personalized recommendations with popularity-based baselines.
 - Improve top-K recommendation quality through algorithm optimization.
 - Optimize computational performance using Spark.
@@ -68,33 +68,42 @@ The expected input file is:
 Raw datasets and generated Parquet files are excluded from
 version control.
 
+
 ## 4. Project Structure
 
     cs651-movie-recommendation/
     ├── src/main/scala/recommendation/
-    │   ├── Main.scala
     │   ├── DataLoader.scala
     │   ├── DataSplitter.scala
     │   ├── Evaluator.scala
+    │   ├── ItemBasedCF.scala
+    │   ├── Main.scala
     │   ├── PopularityBaseline.scala
-    │   ├── UserBasedCF.scala
-    │   └── ItemBasedCF.scala
-    ├── data/
+    │   └── UserBasedCF.scala
     ├── results/
     │   ├── algorithm_tuning/
     │   ├── computation_optimization/
+    │   ├── final/
+    │   ├── item_based/
+    │   │   ├── performance/
+    │   │   ├── final_test_catalog.log
+    │   │   ├── final_test_summary.csv
+    │   │   ├── final_test_v5.log
+    │   │   └── validation_summary.csv
     │   ├── partition_tuning/
     │   ├── runtime_benchmark/
     │   ├── scalability/
-    │   ├── final/
     │   ├── algorithm_results.csv
-    │   ├── performance_results.csv
-    │   └── final_results.csv
+    │   ├── final_results.csv
+    │   └── performance_results.csv
     ├── figures/
+    ├── make_item_figures.py
     ├── plot_results.py
-    ├── requirements.txt
     ├── pom.xml
+    ├── requirements.txt
+    ├── .gitignore
     └── README.md
+
 
 ## 5. Build and Data Preparation
 
@@ -110,12 +119,12 @@ The compiled JAR is located at:
 
     spark-submit \
       --class recommendation.Main \
-      --master local[2] \
+      --master 'local[2]' \
       target/movie-recommendation-1.0.jar \
       data/ml-1m/ratings.dat
 
-The dataset is split at the user level using fixed random seeds
-to support reproducible experiments.
+We split the dataset at the user level using fixed random
+seeds to support reproducible experiments.
 
 | Dataset | Number of Ratings |
 |---|---:|
@@ -125,9 +134,9 @@ to support reproducible experiments.
 | Validation Set | 162,035 |
 | Test Set | 202,451 |
 
-The tuning training and validation sets are used for algorithm
-development and hyperparameter selection. The full training set
-is used for final test evaluation.
+We use the tuning training and validation sets for algorithm
+development and hyperparameter selection. We use the full
+training set to construct the final models for test evaluation.
 
 ## 6. Recommendation Algorithms
 
@@ -136,7 +145,7 @@ is used for final test evaluation.
 The popularity-based approach recommends globally popular
 movies that the target user has not previously rated.
 
-Two popularity measures are considered:
+We consider two popularity measures:
 
 - Count: total number of ratings received by each movie.
 - Positive Count: number of ratings greater than or equal to 4.
@@ -181,25 +190,67 @@ recommendation candidates.
 ### 6.3 Item-based Collaborative Filtering
 
 The item-based approach generates personalized recommendations
-based on relationships between movies rather than relationships
-between users.
+based on similarities between movies that users have liked.
 
-## 7. Running User-based Collaborative Filtering
+The algorithm consists of four major stages:
 
-### Validation Evaluation
+1. Item similarity computation.
+2. Top-N similar movie selection.
+3. Candidate generation and score aggregation.
+4. Top-K recommendation ranking.
+
+The final model uses activity-weighted cosine similarity
+to reduce the influence of highly active users. It aggregates
+similarity scores from previously liked movies and applies
+a popularity penalty to candidate scores.
+
+The final configuration is:
+
+| Parameter | Value |
+|---|---:|
+| Similarity | Activity-Weighted Cosine |
+| Number of Neighbors | 20 |
+| Minimum Common Positive Users | 10 |
+| Similarity Exponent (Alpha) | 0.5 |
+| Popularity Penalty (Beta) | 0.25 |
+| Positive Rating Threshold | 4.0 |
+| Recommendation Size (K) | 10 |
+| Popularity Fallback | Disabled |
+| Pair Generation Strategy | self_join |
+| Shuffle Partitions | 8 |
+
+The algorithm excludes previously rated movies from the
+recommendation candidates.
+
+The implementation supports two pair generation strategies:
+
+- `self_join` (V5): generates movie pairs through a self-join
+  on positive interactions using user IDs.
+- `grouped` (V6): groups positively rated movies by user
+  and generates movie pairs within each group.
+
+Both strategies implement the same recommendation algorithm.
+We retain `self_join` as the default pair generation strategy
+because it achieves a lower runtime in our benchmark experiments.
+
+## 7. Running Recommendation Algorithms
+
+### 7.1 User-based Collaborative Filtering
+
+#### Validation Evaluation
 
     spark-submit \
       --class recommendation.UserBasedCF \
-      --master local[8] \
+      --master 'local[8]' \
       --conf spark.sql.shuffle.partitions=128 \
       target/movie-recommendation-1.0.jar \
       validation v16 false
 
-### Final Test Evaluation
+#### Final Test Evaluation
 
     spark-submit \
       --class recommendation.UserBasedCF \
-      --master local[8] \
+      --master 'local[8]' \
       --conf spark.sql.shuffle.partitions=128 \
       target/movie-recommendation-1.0.jar \
       test v16 false
@@ -207,9 +258,58 @@ between users.
 The arguments specify the evaluation split, algorithm version,
 and whether popularity fallback is enabled.
 
+### 7.2 Item-based Collaborative Filtering
+
+#### Validation Evaluation
+
+    spark-submit \
+      --class recommendation.ItemBasedCF \
+      --master 'local[2]' \
+      --driver-memory 2g \
+      --conf spark.sql.shuffle.partitions=8 \
+      target/movie-recommendation-1.0.jar \
+      validation 20 10 0.25 0.5 true self_join
+
+#### Final Test Evaluation
+
+    spark-submit \
+      --class recommendation.ItemBasedCF \
+      --master 'local[2]' \
+      --driver-memory 2g \
+      --conf spark.sql.shuffle.partitions=8 \
+      target/movie-recommendation-1.0.jar \
+      test 20 10 0.25 0.5 true self_join
+
+The arguments are specified in the following order:
+
+| Argument | Description |
+|---|---|
+| mode | Evaluation split: validation or test |
+| n | Number of similar movies per movie |
+| minCommon | Minimum number of common positive users |
+| beta | Popularity penalty |
+| alpha | Similarity exponent |
+| weighted | Enable user activity weighting |
+| pairStrategy | self_join or grouped |
+
+#### Reproducing Performance Experiments
+
+To reproduce the grouped pair generation experiment (V6),
+replace `self_join` with `grouped` in the validation command.
+Keep two execution threads and eight shuffle partitions
+for both strategies.
+
+For shuffle partition tuning, use 8, 16, 32, 64, 128,
+or 200 shuffle partitions while keeping two execution
+threads and the `self_join` strategy.
+
+For strong scaling, use `local[1]`, `local[2]`,
+`local[4]`, or `local[8]` while keeping eight shuffle
+partitions and the `self_join` strategy.
+
 ## 8. Evaluation Metrics
 
-Recommendation quality is evaluated using:
+We evaluate recommendation quality using:
 
 - Precision@10
 - Recall@10
@@ -217,38 +317,62 @@ Recommendation quality is evaluated using:
 - User Coverage
 - Full-K Coverage
 - Average Recommendation Count
+- Number of Distinct Recommended Movies
 
 A movie is considered relevant if its held-out rating is
 greater than or equal to 4.
 
-Accuracy metrics are averaged over users with at least one
+We average accuracy metrics over users with at least one
 relevant movie in the corresponding evaluation split.
+Users who receive no recommendations contribute zero
+to the accuracy metrics.
+
+We also evaluate computational performance using:
+
+- Total Recommendation Runtime
+- Individual Stage Runtimes
+- Speedup
+- Parallel Efficiency
+
+Recommendation runtime includes similarity computation,
+neighborhood selection, candidate generation, and ranking.
+It excludes data preprocessing, Spark initialization,
+and evaluation metric computation.
 
 ## 9. Experimental Results
 
 ### 9.1 Recommendation Quality
 
-The following results are obtained on the test set.
+The following table summarizes the final test results.
 
-| Method | Precision@10 | Recall@10 | NDCG@10 |
-|---|---:|---:|---:|
-| Popularity Count | 0.1513 | 0.0874 | 0.1770 |
-| Positive Popularity | 0.1547 | 0.0916 | 0.1806 |
-| Initial User-based CF | 0.0201 | 0.0073 | 0.0217 |
-| Final User-based CF | **0.2852** | **0.2031** | **0.3546** |
+| Method | Precision@10 | Recall@10 | NDCG@10 | User Coverage | Unique Movies |
+|---|---:|---:|---:|---:|---:|
+| Popularity Count | 0.1513 | 0.0874 | 0.1770 | -- | -- |
+| Positive Popularity | 0.1547 | 0.0916 | 0.1806 | 100% | -- |
+| User-based CF | **0.2852** | **0.2031** | **0.3546** | 100% | 809 |
+| Item-based CF | 0.2645 | 0.1788 | 0.3203 | 100% | **885** |
 
-The final user-based collaborative filtering algorithm achieves
-100% user coverage and full-K coverage among 6,017 eligible
-test users without popularity fallback.
+"--" indicates that the corresponding metric is not reported.
 
-Compared with the positive popularity baseline, the final
-user-based model improves NDCG@10 by approximately 96.3%.
+Both collaborative filtering methods outperform the
+popularity-based baselines across all three accuracy metrics.
 
-![Recommendation Quality](figures/02_recommendation_quality.png)
+Compared with the positive popularity baseline, user-based
+CF improves NDCG@10 by approximately 96.3%, while item-based
+CF improves it by 77.3%.
+
+Both collaborative filtering methods achieve 100% user
+coverage among 6,017 eligible test users without
+popularity fallback.
+
+User-based CF achieves higher ranking accuracy, while
+item-based CF recommends more distinct movies.
 
 ### 9.2 Algorithm Development
 
-Multiple algorithm configurations were evaluated on the
+#### User-based CF
+
+We evaluate multiple algorithm configurations on the
 validation set, including:
 
 - Raw and mean-centered cosine similarity.
@@ -259,26 +383,56 @@ validation set, including:
 - Similarity weighting and popularity penalization.
 
 Through iterative algorithm development, validation NDCG@10
-improved from approximately 0.0640 to 0.2295.
+improves from approximately 0.0640 to 0.2295.
 
-![Algorithm Development](figures/01_algorithm_development.png)
+![User-based Algorithm Development](figures/01_algorithm_development.png)
+
+#### Item-based CF
+
+We improve item-based CF through:
+
+- Neighborhood size tuning.
+- Minimum common-user filtering.
+- Popularity adjustment.
+- Similarity exponent tuning.
+- User activity weighting.
+
+| Development Stage | Validation NDCG@10 |
+|---|---:|
+| Initial Binary Cosine | 0.1863 |
+| Neighborhood Selection | 0.1884 |
+| Common-User Filtering | 0.1893 |
+| Popularity Adjustment | 0.1933 |
+| Similarity Exponent | 0.1951 |
+| Activity Weighting | **0.2041** |
+
+The final model improves validation NDCG@10 by
+approximately 9.6% compared with the initial model.
+
+![Item-based Algorithm Development](figures/item_01_algorithm_development.png)
 
 ### 9.3 Computational Optimization
 
 Computational optimization focuses on reducing intermediate
 data processing costs and improving Spark execution efficiency.
 
-The median recommendation runtime over three runs decreased
+#### User-based CF
+
+We optimize candidate generation through broadcast joins,
+precomputed similarity weights, and changes to the order
+of aggregation and filtering.
+
+The median recommendation runtime over three runs decreases
 from 144.489 seconds to 139.093 seconds between the two
 final optimization configurations.
 
 | Configuration | Median Runtime (s) |
 |---|---:|
 | Optimized V14 | 144.489 |
-| Final V16 | 139.093 |
+| Final V16 | **139.093** |
 
-Shuffle partition tuning was also conducted to identify
-an effective execution configuration.
+We also examine different shuffle partition counts
+using two execution threads.
 
 | Shuffle Partitions | Runtime (s) |
 |---:|---:|
@@ -286,37 +440,107 @@ an effective execution configuration.
 | 16 | 206.673 |
 | 32 | 205.963 |
 | 64 | 182.292 |
-| 128 | 172.444 |
+| 128 | **172.444** |
 | 200 | 189.795 |
 
 Among the tested configurations, 128 shuffle partitions
-achieved the lowest observed runtime.
+achieve the lowest observed runtime.
 
-![Partition Tuning](figures/03_partition_tuning.png)
+![User-based Partition Tuning](figures/03_partition_tuning.png)
+
+#### Item-based CF
+
+We compare self-join pair generation (V5) with grouped
+pair generation (V6) using two execution threads and
+eight shuffle partitions.
+
+The following table reports median runtimes across
+three runs for each strategy.
+
+| Strategy | Similarity Time (s) | Total Runtime (s) |
+|---|---:|---:|
+| Self-Join (V5) | **23.912** | **36.273** |
+| Grouped (V6) | 31.742 | 43.794 |
+
+Compared with V5, V6 increases similarity computation
+time by 32.7% and total runtime by 20.7%.
+
+Although V6 avoids the self-join, it still generates
+the same movie pairs. Additional grouping and array
+operations may introduce extra computational overhead.
+We therefore retain the self-join implementation.
+
+We also examine different shuffle partition counts
+using two execution threads.
+
+| Shuffle Partitions | Runtime (s) |
+|---:|---:|
+| 8 | **34.641** |
+| 16 | 35.524 |
+| 32 | 36.428 |
+| 64 | 40.417 |
+| 128 | 50.052 |
+| 200 | 59.127 |
+
+Eight shuffle partitions achieve the lowest observed
+runtime among the tested configurations.
+
+![Item-based Partition Tuning](figures/item_03_partition_tuning.png)
 
 ### 9.4 Scalability
 
-Strong scaling experiments were conducted using Spark local
-mode with a fixed dataset and different numbers of execution
-threads.
+We conduct strong scaling experiments using Spark local
+mode with a fixed dataset and different numbers of
+execution threads.
+
+#### User-based CF
+
+The experiments use the final V16 implementation
+with 128 shuffle partitions.
 
 | Threads | Runtime (s) | Speedup | Efficiency |
 |---:|---:|---:|---:|
-| 1 | 259.004 | 1.00x | 100.00% |
-| 2 | 141.224 | 1.83x | 91.70% |
-| 4 | 88.989 | 2.91x | 72.76% |
-| 8 | 79.405 | 3.26x | 40.77% |
+| 1 | 259.004 | 1.00x | 100.0% |
+| 2 | 141.224 | 1.83x | 91.7% |
+| 4 | 88.989 | 2.91x | 72.8% |
+| 8 | **79.405** | **3.26x** | 40.8% |
 
 Using eight execution threads reduces recommendation runtime
-by approximately 69.34% compared with single-thread execution.
+by approximately 69.3% compared with single-thread execution.
 
-![Strong Scaling](figures/04_strong_scaling.png)
+![User-based Strong Scaling](figures/04_strong_scaling.png)
 
-![Runtime Breakdown](figures/05_runtime_breakdown.png)
+![User-based Runtime Breakdown](figures/05_runtime_breakdown.png)
+
+#### Item-based CF
+
+The experiments use the self-join implementation
+with eight shuffle partitions.
+
+| Threads | Runtime (s) | Speedup | Efficiency |
+|---:|---:|---:|---:|
+| 1 | 47.231 | 1.00x | 100.0% |
+| 2 | 34.641 | 1.36x | 68.2% |
+| 4 | **33.203** | **1.42x** | 35.6% |
+| 8 | 34.046 | 1.39x | 17.3% |
+
+Four execution threads achieve the lowest observed runtime.
+Increasing the number of threads to eight does not
+provide further speedup.
+
+Similarity computation remains the most expensive stage
+across all tested thread counts.
+
+![Item-based Strong Scaling](figures/item_04_strong_scaling.png)
+
+The scalability experiments use different shuffle
+partition settings for the two algorithms. They
+characterize single-machine parallel performance
+rather than multi-node scalability.
 
 ## 10. Reproducing the Figures
 
-The experiment logs and summarized CSV files are stored
+Experiment logs and summarized CSV files are stored
 in the `results/` directory.
 
 Create a Python virtual environment:
@@ -325,33 +549,45 @@ Create a Python virtual environment:
     source .env/bin/activate
     python -m pip install -r requirements.txt
 
-Generate the figures:
+Generate the user-based CF figures:
 
     python plot_results.py
 
-The generated PNG and PDF files are saved in `figures/`.
+Generate the item-based CF figures:
 
-Most figures are generated directly from the summarized CSV
-files. The algorithm development figure additionally uses
+    python make_item_figures.py
+
+The repository includes the generated figures in
+the `figures/` directory.
+
+The figures use summarized experimental results and
 representative historical experiment records.
+
+The `results/item_based/` directory contains:
+
+- Validation results and hyperparameter tuning summaries.
+- Final test results.
+- Shuffle partition tuning logs.
+- Strong scaling experiment logs.
+- Repeated V5 and V6 benchmark logs.
 
 ## 11. Limitations
 
-- The experiments use the MovieLens 1M dataset only.
-- User similarity computation can become expensive as the
-  number of users increases.
-- Scalability experiments are conducted in single-machine
-  Spark local mode rather than a multi-node cluster.
-- Partition tuning and strong scaling results are based on
-  single runs per configuration.
-- The test set was used during early exploratory experiments
-  before the validation-based tuning procedure was established.
-- The evaluation focuses primarily on recommendation accuracy
-  rather than fairness, novelty, or long-term user satisfaction.
+- The experiments use only the MovieLens 1M dataset.
+- We treat ratings of 4 or higher as positive feedback.
+- Similarity computation can become expensive as the
+  number of users or movies increases.
+- Partition tuning and strong scaling experiments use
+  one run per configuration.
+- All scalability experiments use Spark local mode
+  on a single machine rather than a multi-node cluster.
+- The evaluation focuses primarily on recommendation
+  accuracy rather than fairness, novelty, or long-term
+  user satisfaction.
 
 ## 12. References
 
 - GroupLens Research. MovieLens 1M Dataset.
   https://grouplens.org/datasets/movielens/1m/
 - Apache Spark Documentation.
-  https://spark.apache.org/docs/latest/
+  https://spark.apache.org/docs/3.5.4/
