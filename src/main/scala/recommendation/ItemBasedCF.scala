@@ -7,34 +7,148 @@ import org.apache.spark.sql.expressions.Window
 object ItemBasedCF {
 
   // Compute item-item similarity using cosine similarity
-  def computeItemSimilarity(train: DataFrame): DataFrame = {
-    // Extract positive feedback（ratings >= 4.0）
-    val positive = train.filter(col("rating") >= 4.0).select("userId", "movieId").distinct()
+  
+def computeItemSimilarity(train: DataFrame, minCommon: Int = 1, weighted: Boolean = false,  pairStrategy: String = "self_join"): DataFrame = {
+  require(minCommon >= 1, "minCommon must be at least 1")
+  require(pairStrategy == "self_join" || pairStrategy == "grouped", "pairStrategy must be self_join or grouped")
 
-    // Generate movie pairs
-    val pairs = positive.as("a").join(positive.as("b"),
-      col("a.userId") === col("b.userId") && col("a.movieId") < col("b.movieId"))
-      .select(col("a.userId"), col("a.movieId").as("movieA"),col("b.movieId").as("movieB"))
+  // Positive feedback
+  val positive = train
+    .filter(col("rating") >= 4.0)
+    .select("userId", "movieId")
+    .distinct()
 
-    // Count cooccurences for each movie pair
-    val common = pairs.groupBy("movieA", "movieB").agg(count("*").as("numCommon"))
+  // Assign a weight to each user's positive feedback
+  val likes =
+    if (weighted) {
+      val numUsers = train.select("userId").distinct().count()
 
-    // Count total likes for each movie
-    val movieCounts = positive.groupBy("movieId").agg(count("*").as("numLikes"))
+      val userActivity = positive
+        .groupBy("userId")
+        .agg(count("*").as("numLiked"))
 
-    // Calculate cosine similarity
-    val similarities = common.join(
-      movieCounts
-        .withColumnRenamed("movieId", "movieA")
-        .withColumnRenamed("numLikes", "numLikesA"), Seq("movieA"))
-      .join(
-        movieCounts
-        .withColumnRenamed("movieId", "movieB")
-        .withColumnRenamed("numLikes", "numLikesB"),Seq("movieB"))
-        .withColumn("similarity", col("numCommon") / sqrt(col("numLikesA") * col("numLikesB")))
-      .select("movieA", "movieB", "similarity")
-    similarities
-  }
+      val userWeights = userActivity
+        .withColumn(
+          "w2",
+          pow(
+            log(
+              lit(1.0) +
+              lit(numUsers.toDouble) /
+              (lit(1.0) + col("numLiked"))
+            ),
+            lit(2.0)
+          )
+        )
+        .select("userId", "w2")
+
+      positive.join(userWeights, Seq("userId"))
+    } else {
+      positive.withColumn("w2", lit(1.0))
+    }
+
+  // Generate undirected movie pairs
+  val pairs =
+    if (pairStrategy == "grouped") {
+      // Collect each user's positively rated movies into a sorted array.
+      val grouped = likes
+        .groupBy("userId")
+        .agg(
+          sort_array(
+            collect_list(
+              struct(
+                col("movieId"),
+                col("w2")
+              )
+            )
+          ).as("movies")
+        )
+        .filter(size(col("movies")) >= 2)
+
+      // Enumerate the first movie in each pair.
+      val firstMovies = grouped
+        .select(
+          col("movies"),
+          posexplode(col("movies")).as(
+            Seq("idx", "a")
+          )
+        )
+
+      // For each first movie, generate pairs with movies appearing later in the same array.
+      val generatedPairs = firstMovies
+        .withColumn(
+          "b",
+          explode(
+            slice(
+              col("movies"),
+              col("idx") + lit(2),
+              size(col("movies"))
+            )
+          )
+        )
+
+      generatedPairs
+        .select(
+          col("a.movieId").as("movieA"),
+          col("b.movieId").as("movieB"),
+          col("a.w2").as("w2")
+        )
+
+    } else {
+      // Original V5: Self-Join pair generation
+      likes.as("a")
+        .join(
+          likes.as("b"),
+          col("a.userId") === col("b.userId") &&
+          col("a.movieId") < col("b.movieId")
+        )
+        .select(
+          col("a.movieId").as("movieA"),
+          col("b.movieId").as("movieB"),
+          col("a.w2").as("w2")
+        )
+    }
+
+
+  // Count common users and weighted overlap
+  val common = pairs
+    .groupBy("movieA", "movieB")
+    .agg(
+      count("*").as("numCommon"),
+      sum("w2").as("weightedCommon")
+    )
+    .filter(col("numCommon") >= minCommon)
+
+  // Compute weighted squared norms for each movie
+  val movieNorms = likes
+    .groupBy("movieId")
+    .agg(sum("w2").as("norm2"))
+
+  val normA = movieNorms
+    .select(
+      col("movieId").as("movieA"),
+      col("norm2").as("normA")
+    )
+
+  val normB = movieNorms
+    .select(
+      col("movieId").as("movieB"),
+      col("norm2").as("normB")
+    )
+
+  // Weighted cosine similarity
+  val similarities = common
+    .join(normA, Seq("movieA"))
+    .join(normB, Seq("movieB"))
+    .withColumn(
+      "similarity",
+      col("weightedCommon") /
+        sqrt(col("normA") * col("normB"))
+    )
+    .select("movieA", "movieB", "similarity")
+
+  similarities
+}
+
 
   // Select top-N similar movies for each movie
   def selectSimilarItems(similarities: DataFrame, n: Int = 50): DataFrame = {
@@ -63,7 +177,9 @@ object ItemBasedCF {
   }
 
   // Generate candidate movies for each user based on their liked movies and similar items
-  def generateCandidates(train: DataFrame, similarItems: DataFrame): DataFrame = {
+  def generateCandidates(train: DataFrame, similarItems: DataFrame, beta: Double = 0.0, alpha: Double = 1.0): DataFrame = {
+    require(beta >= 0.0 && !beta.isInfinity && !beta.isNaN, "beta must be a finite non-negative number")
+    require(alpha > 0.0 && !alpha.isInfinity && !alpha.isNaN, "alpha must be a finite positive number")
     // Extract positive feedback
     val userLikedMovies = train.filter(col("rating") >= 4.0).select("userId", "movieId").distinct()
 
@@ -73,10 +189,24 @@ object ItemBasedCF {
       .select(col("userId"), col("similarMovieId").as("movieId"), col("similarity"))
 
     // Aggregate similarity scores
-    val scored = candidates.groupBy("userId", "movieId").agg(sum("similarity").as("score"))
+    val scored = candidates.groupBy("userId", "movieId").agg(sum(pow(col("similarity"), lit(alpha))).as("score"))
+
+    // Count positive ratings for each movie
+    val moviePopularity = train
+      .filter(col("rating") >= 4.0)
+      .groupBy("movieId")
+      .agg(countDistinct("userId").as("popularity"))
+
+    // Apply popularity penalty to candidate scores
+    val adjusted = scored
+      .join(moviePopularity, Seq("movieId"))
+      .withColumn(
+      "score",
+      col("score") / pow(col("popularity"), lit(beta)))
+      .drop("popularity")
 
     // Exclude previously rated movies
-    val unseen = scored.join(
+    val unseen = adjusted.join(
       train.select("userId", "movieId"), Seq("userId", "movieId"),"left_anti")
     unseen
   }
@@ -116,25 +246,41 @@ object ItemBasedCF {
     
       val train = spark.read.parquet(trainPath)
       val evaluation = spark.read.parquet(evalPath)
+
+      val n = if (args.length >= 2) args(1).toInt else 20
+      val minCommon = if (args.length >= 3) args(2).toInt else 5
+      val beta = if (args.length >= 4) args(3).toDouble else 0.0
+      val alpha = if (args.length >= 5) args(4).toDouble else 1.0
+      val weighted = if (args.length >= 6) args(5).toBoolean else false
+      val pairStrategy = if (args.length >= 7) args(6) else "self_join"
+
+      println(s"Pair generation strategy: $pairStrategy")
+      println(s"User activity-weighted cosine: $weighted")
+      require(alpha > 0.0 && !alpha.isInfinity && !alpha.isNaN, "alpha must be a finite positive number")
+
+      println(s"Similarity weighting alpha: $alpha")
+      require(beta >= 0.0 && !beta.isInfinity && !beta.isNaN, "beta must be a finite non-negative number")
+
+      println(s"Popularity penalty beta: $beta")
+      require(n > 0, "Number of similar items must be positive")
+      require(minCommon >= 1, "minCommon must be at least 1")
+      println(s"Top-N similar items: $n")
+      println(s"Minimum common users: $minCommon")
+
       val start = System.nanoTime()
 
-      val similarities = computeItemSimilarity(train).cache()
+      val similarities = computeItemSimilarity(train, minCommon, weighted, pairStrategy).cache()
       println(s"Similarity pairs: ${similarities.count()}")
       println(f"similarityTimeSeconds: ${(System.nanoTime() - start) / 1e9}%.3f")
 
-      val neighborStart = System.nanoTime()
-
-      val n = if (args.length >= 2) args(1).toInt else 50
-      require(n > 0, "Number of similar items must be positive")
-      println(s"Top-N similar items: $n")
-      
+      val neighborStart = System.nanoTime()      
       val similarItems = selectSimilarItems(similarities, n).cache()
       println(s"Selected item neighbors: ${similarItems.count()}")
       println(f"neighborSelectionTimeSeconds: ${(System.nanoTime() - neighborStart) / 1e9}%.3f")
 
       val candidateStart = System.nanoTime()
 
-      val candidates = generateCandidates(train, similarItems).cache()
+      val candidates = generateCandidates(train, similarItems, beta, alpha).cache()
       println(s"Candidate pairs: ${candidates.count()}")
       println(f"candidateGenerationTimeSeconds: ${(System.nanoTime() - candidateStart) / 1e9}%.3f")
 
@@ -143,6 +289,7 @@ object ItemBasedCF {
       val recommendations = rankCandidates(candidates, 10).cache()
       println(s"Final recommendations: ${recommendations.count()}")
       println(f"rankingTimeSeconds: ${(System.nanoTime() - rankingStart) / 1e9}%.3f")
+      println(s"Distinct recommended movies: ${recommendations.select("movieId").distinct().count()}")
 
       println(f"recommendationTimeSeconds: ${(System.nanoTime() - start) / 1e9}%.3f")
 
