@@ -1,0 +1,22 @@
+Pair generation strategy: self_join
+User activity-weighted cosine: true
+Similarity weighting alpha: 0.5
+Popularity penalty beta: 0.25
+Top-N similar items: 20
+Minimum common users: 10
+Similarity pairs: 874476
+similarityTimeSeconds: 16.705
+Selected item neighbors: 46466
+neighborSelectionTimeSeconds: 2.108
+Candidate pairs: 1771439
+candidateGenerationTimeSeconds: 5.570
+Final recommendations: 60374
+Distinct recommended movies: 885
+rankingTimeSeconds: 1.832
+recommendationTimeSeconds: 26.215
++------------------+-------------------+-------------------+------------+------------------+----------------------+--------------+
+|Precision@K       |Recall@K           |NDCG@K             |UserCoverage|FullKCoverage     |AvgRecommendationCount|EvaluatedUsers|
++------------------+-------------------+-------------------+------------+------------------+----------------------+--------------+
+|0.2644507229516363|0.17875663911310916|0.32027684811083973|1.0         |0.9998338042213728|9.999002825328237     |6017          |
++------------------+-------------------+-------------------+------------+------------------+----------------------+--------------+
+
