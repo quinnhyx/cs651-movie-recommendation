@@ -8,8 +8,9 @@ object ItemBasedCF {
 
   // Compute item-item similarity using cosine similarity
   
-def computeItemSimilarity(train: DataFrame, minCommon: Int = 1, weighted: Boolean = false): DataFrame = {
+def computeItemSimilarity(train: DataFrame, minCommon: Int = 1, weighted: Boolean = false,  pairStrategy: String = "self_join"): DataFrame = {
   require(minCommon >= 1, "minCommon must be at least 1")
+  require(pairStrategy == "self_join" || pairStrategy == "grouped", "pairStrategy must be self_join or grouped")
 
   // Positive feedback
   val positive = train
@@ -46,17 +47,67 @@ def computeItemSimilarity(train: DataFrame, minCommon: Int = 1, weighted: Boolea
     }
 
   // Generate undirected movie pairs
-  val pairs = likes.as("a")
-    .join(
-      likes.as("b"),
-      col("a.userId") === col("b.userId") &&
-      col("a.movieId") < col("b.movieId")
-    )
-    .select(
-      col("a.movieId").as("movieA"),
-      col("b.movieId").as("movieB"),
-      col("a.w2").as("w2")
-    )
+  val pairs =
+    if (pairStrategy == "grouped") {
+      // Collect each user's positively rated movies into a sorted array.
+      val grouped = likes
+        .groupBy("userId")
+        .agg(
+          sort_array(
+            collect_list(
+              struct(
+                col("movieId"),
+                col("w2")
+              )
+            )
+          ).as("movies")
+        )
+        .filter(size(col("movies")) >= 2)
+
+      // Enumerate the first movie in each pair.
+      val firstMovies = grouped
+        .select(
+          col("movies"),
+          posexplode(col("movies")).as(
+            Seq("idx", "a")
+          )
+        )
+
+      // For each first movie, generate pairs with movies appearing later in the same array.
+      val generatedPairs = firstMovies
+        .withColumn(
+          "b",
+          explode(
+            slice(
+              col("movies"),
+              col("idx") + lit(2),
+              size(col("movies"))
+            )
+          )
+        )
+
+      generatedPairs
+        .select(
+          col("a.movieId").as("movieA"),
+          col("b.movieId").as("movieB"),
+          col("a.w2").as("w2")
+        )
+
+    } else {
+      // Original V5: Self-Join pair generation
+      likes.as("a")
+        .join(
+          likes.as("b"),
+          col("a.userId") === col("b.userId") &&
+          col("a.movieId") < col("b.movieId")
+        )
+        .select(
+          col("a.movieId").as("movieA"),
+          col("b.movieId").as("movieB"),
+          col("a.w2").as("w2")
+        )
+    }
+
 
   // Count common users and weighted overlap
   val common = pairs
@@ -201,7 +252,9 @@ def computeItemSimilarity(train: DataFrame, minCommon: Int = 1, weighted: Boolea
       val beta = if (args.length >= 4) args(3).toDouble else 0.0
       val alpha = if (args.length >= 5) args(4).toDouble else 1.0
       val weighted = if (args.length >= 6) args(5).toBoolean else false
+      val pairStrategy = if (args.length >= 7) args(6) else "self_join"
 
+      println(s"Pair generation strategy: $pairStrategy")
       println(s"User activity-weighted cosine: $weighted")
       require(alpha > 0.0 && !alpha.isInfinity && !alpha.isNaN, "alpha must be a finite positive number")
 
@@ -216,7 +269,7 @@ def computeItemSimilarity(train: DataFrame, minCommon: Int = 1, weighted: Boolea
 
       val start = System.nanoTime()
 
-      val similarities = computeItemSimilarity(train, minCommon, weighted).cache()
+      val similarities = computeItemSimilarity(train, minCommon, weighted, pairStrategy).cache()
       println(s"Similarity pairs: ${similarities.count()}")
       println(f"similarityTimeSeconds: ${(System.nanoTime() - start) / 1e9}%.3f")
 
@@ -236,6 +289,7 @@ def computeItemSimilarity(train: DataFrame, minCommon: Int = 1, weighted: Boolea
       val recommendations = rankCandidates(candidates, 10).cache()
       println(s"Final recommendations: ${recommendations.count()}")
       println(f"rankingTimeSeconds: ${(System.nanoTime() - rankingStart) / 1e9}%.3f")
+      println(s"Distinct recommended movies: ${recommendations.select("movieId").distinct().count()}")
 
       println(f"recommendationTimeSeconds: ${(System.nanoTime() - start) / 1e9}%.3f")
 
