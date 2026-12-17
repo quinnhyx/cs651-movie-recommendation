@@ -1,0 +1,20 @@
+User activity-weighted cosine: true
+Similarity weighting alpha: 0.5
+Popularity penalty beta: 0.25
+Top-N similar items: 20
+Minimum common users: 10
+Similarity pairs: 614269
+similarityTimeSeconds: 23.257
+Selected item neighbors: 40633
+neighborSelectionTimeSeconds: 2.928
+Candidate pairs: 1674384
+candidateGenerationTimeSeconds: 7.441
+Final recommendations: 60350
+rankingTimeSeconds: 1.898
+recommendationTimeSeconds: 35.524
++------------------+-------------------+-------------------+------------------+------------------+----------------------+--------------+
+|Precision@K       |Recall@K           |NDCG@K             |UserCoverage      |FullKCoverage     |AvgRecommendationCount|EvaluatedUsers|
++------------------+-------------------+-------------------+------------------+------------------+----------------------+--------------+
+|0.1637635303913409|0.14826590464356268|0.20414793603728187|0.9996669442131557|0.9996669442131557|9.996669442131557     |6005          |
++------------------+-------------------+-------------------+------------------+------------------+----------------------+--------------+
+
